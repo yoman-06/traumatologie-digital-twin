@@ -1,4 +1,4 @@
-import { Bell, Box, Boxes, ChartNoAxesColumn, Cpu, Home, Network, Settings, UserRound, Video } from 'lucide-react'
+import { Box, Boxes, ChartNoAxesColumn, Cpu, Home, Network, Video } from 'lucide-react'
 import type { OrthoMode } from '../types/simulation'
 
 export type TopSection = 'Accueil' | 'Digital Twin' | 'Automatisation' | 'Modèle IA' | 'Résultats'
@@ -32,9 +32,6 @@ export default function TopNavigation({ active, onSelect, running, mode, onModeC
             <Video size={15} /><span>Démo</span>
           </button>
         </div>
-        <button className="icon-button notification-button" aria-label="Notifications"><Bell size={21} /><i /></button>
-        <button className="icon-button settings-button" aria-label="Paramètres"><Settings size={21} /></button>
-        <button className="profile-button" aria-label="Profil utilisateur"><UserRound size={21} fill="currentColor" /></button>
       </div>
     </header>
   )

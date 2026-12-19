@@ -1,4 +1,4 @@
-import { Boxes, BrainCircuit, ChevronRight, Monitor, SlidersHorizontal, Workflow, X } from 'lucide-react'
+import { Boxes, BrainCircuit, ChevronRight, Dices, Monitor, SlidersHorizontal, Workflow, X } from 'lucide-react'
 import ParameterControls from './ParameterControls'
 import WorkflowPanel from './WorkflowPanel'
 import AIModelPanel from './AIModelPanel'
@@ -17,6 +17,7 @@ type Props = {
   plan: SimulationPlan | null
   running: boolean
   onStart: () => void
+  onRandomFracture: () => void
   onStop: () => void
   onReset: () => void
   onCameraReset: () => void
@@ -32,7 +33,7 @@ const sections: { label: PanelSection; icon: typeof Boxes }[] = [
 ]
 
 export default function BottomControlPanel({
-  isOpen, onClose, active, onSelect, mode, plan, running, onStart, onStop, onReset,
+  isOpen, onClose, active, onSelect, mode, plan, running, onStart, onRandomFracture, onStop, onReset,
   onCameraReset, onSimulationReset, onZoomIn, onZoomOut, onFocusScreen, session, workflow,
 }: Props) {
   const simulation = mode === 'simulation'
@@ -53,6 +54,21 @@ export default function BottomControlPanel({
           {simulation ? <>
             <ParameterControls plan={plan} />
             <p className="plan-note">Chiffres calculés par les fonctions M4 de Mounir à partir de la géométrie de la maquette. La validation humaine reste requise avant le mouvement.</p>
+            <div className="fracture-action">
+              <div>
+                <strong>Fracture aléatoire</strong>
+                <span>Déplace les deux porteurs dans leur domaine, puis calcule le plan de réalignement avec les algorithmes M4.</span>
+              </div>
+              <button
+                type="button"
+                className="action-button fracture-button"
+                onClick={onRandomFracture}
+                disabled={running}
+                title="Créer une fracture aléatoire et calculer le plan M4"
+              >
+                <Dices size={15} />Nouvelle fracture
+              </button>
+            </div>
           </> : <>
             <div className="mode-intro-card">
               <Monitor size={20} />
@@ -84,7 +100,7 @@ export default function BottomControlPanel({
           </div>
           <p className="camera-view-note">{simulation ? 'Vue perspective · maquette hexapode, servos et fragments osseux.' : 'Vue perspective · vous pouvez regarder au-dessus et sous la salle.'}</p>
         </div>}
-        {active === 'Workflows' && <WorkflowPanel session={session} onStart={onStart} onStop={onStop} mode={mode} running={running} plan={plan} />}
+        {active === 'Workflows' && <WorkflowPanel session={session} onStart={onStart} onRandomFracture={onRandomFracture} onStop={onStop} mode={mode} running={running} plan={plan} />}
         {active === 'Modèle IA' && <AIModelPanel plan={plan} mode={mode} />}
         {active === 'Résultats' && <ResultsPanel plan={plan} mode={mode} session={session} workflow={workflow} />}
       </div>

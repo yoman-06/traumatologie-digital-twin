@@ -37,8 +37,11 @@ const eventNameOf = (data: JsonRecord) => {
 const PLAN_DETAIL_KEYS = [
   'event', 'session_id', 'plan_id', 'plan_status',
   'current_position', 'target_position', 'proposed_movement',
-  'mode', 'carriage_x_mm', 'gap_initial_mm', 'gap_target_mm',
-  'class_name', 'servo_horn_delta_deg',
+  'mode', 'source', 'source_label', 'pair_id', 'action', 'admissible', 'reason',
+  'random_fracture', 'fracture_seed', 'carriage_x_mm', 'carriage_initial_x_mm',
+  'carriage_delta_x_mm', 'gap_initial_mm', 'gap_target_mm',
+  'platform_initial_pose_mm_deg', 'class_name', 'servo_horn_delta_deg',
+  'servo_horn_initial_deg', 'servo_deltas',
 ] as const
 
 const simulationPlanDetail = (message: SimulationMessage): JsonRecord | null => {
@@ -46,27 +49,49 @@ const simulationPlanDetail = (message: SimulationMessage): JsonRecord | null => 
   if (!plan) return null
   const move = plan.proposed_movement
   const offset = plan.platform_target_offset_mm
+  // Un plan issu d'une mesure réelle ou d'une fracture aléatoire expose les
+  // poses absolues de la plateforme dans B. Le plan de simulation historique
+  // garde l'affichage relatif au home d'origine.
+  const realMeasurement = plan.mode === 'real' || plan.kind === 'orthoalign_real_plan'
+  const absolutePlan = realMeasurement || plan.random_fracture === true
   return {
     event: 'CORRECTION_PLAN_PENDING',
     session_id: message.session_id ?? '',
     plan_id: message.plan_id ?? '',
     plan_status: 'PENDING',
-    current_position: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0 },
-    target_position: {
-      x: offset?.x_mm ?? 0,
-      y: offset?.y_mm ?? 0,
-      z: offset?.z_mm ?? 0,
-      yaw: move?.delta_yaw ?? 0,
-      pitch: move?.delta_pitch ?? 0,
-      roll: move?.delta_roll ?? 0,
-    },
+    current_position: absolutePlan
+      ? plan.current_position
+      : { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0 },
+    target_position: absolutePlan
+      ? plan.target_position
+      : {
+        x: offset?.x_mm ?? 0,
+        y: offset?.y_mm ?? 0,
+        z: offset?.z_mm ?? 0,
+        yaw: move?.delta_yaw ?? 0,
+        pitch: move?.delta_pitch ?? 0,
+        roll: move?.delta_roll ?? 0,
+      },
     proposed_movement: move,
-    mode: 'simulation',
+    mode: plan.mode ?? 'simulation',
+    source: plan.source,
+    source_label: plan.source_label,
+    pair_id: plan.pair_id,
+    action: plan.action,
+    admissible: plan.admissible,
+    reason: plan.reason,
+    random_fracture: plan.random_fracture,
+    fracture_seed: plan.fracture_seed,
     carriage_x_mm: plan.carriage_x_mm,
+    carriage_initial_x_mm: plan.carriage_initial_x_mm,
+    carriage_delta_x_mm: plan.carriage_delta_x_mm,
     gap_initial_mm: plan.initial_gap_mm,
     gap_target_mm: plan.final_gap_mm,
+    platform_initial_pose_mm_deg: plan.platform_initial_pose_mm_deg,
     class_name: plan.class_name,
     servo_horn_delta_deg: plan.servo_horn_delta_deg,
+    servo_horn_initial_deg: plan.servo_horn_initial_deg,
+    servo_deltas: plan.servo_deltas,
   }
 }
 
@@ -93,11 +118,16 @@ export function useOrthoBridge() {
   const buttonPub = useRef<StringTopic | null>(null)
   const decisionPub = useRef<StringTopic | null>(null)
   const acquisitionStartPub = useRef<StringTopic | null>(null)
+  const acquisitionStopPub = useRef<StringTopic | null>(null)
   const acquisitionFramesPub = useRef<StringTopic | null>(null)
 
   const applyWorkflowData = useCallback((input: unknown) => {
     if (!isRecord(input)) return
     const data = input
+    // Les statuts session/acquisition affichés dans le twin doivent venir des
+    // workflows Hafsa (callbacks / réponses F-Automation), jamais du fallback
+    // local que le gateway émet pour son propre fonctionnement.
+    if (data.local_fallback === true) return
     const event = eventNameOf(data)
     if (event) setLastEvent(event)
     const incomingSessionId = typeof data.session_id === 'string' && data.session_id ? data.session_id : null
@@ -111,108 +141,33 @@ export function useOrthoBridge() {
     if (typeof data.acquisition_status === 'string' && data.acquisition_status) setStatus(data.acquisition_status)
     if (typeof data.frames_received === 'number') setFrames(data.frames_received)
 
-    const sessionStatusValue = typeof data.session_status === 'string' ? data.session_status : ''
-    const localStart = data.local_fallback === true
-    const sessionCompleted = event === 'SESSION_COMPLETED' || sessionStatusValue === 'COMPLETED' || typeof data.completion_status === 'string'
-    const sessionStarted = event === 'SESSION_STARTED' || localStart
-      || (sessionStatusValue === 'INITIALIZED' && (data.start_timestamp !== undefined || data.local_fallback === true))
-    const sessionRelated = sessionStarted || sessionCompleted
-      || 'session_status' in data || 'start_timestamp' in data || 'end_timestamp' in data || 'completion_status' in data
-
-    if (sessionCompleted) {
-      if (!event) setLastEvent('SESSION_COMPLETED')
-      setSessionDetails((previous) => ({
-        ...(previous ?? {}),
-        ...data,
-        event_type: event || 'SESSION_COMPLETED',
-        session_status: data.session_status ?? 'COMPLETED',
-        acquisition_status: data.acquisition_status ?? 'COMPLETED',
-        end_timestamp: data.end_timestamp ?? previous?.end_timestamp ?? data.timestamp,
-        completion_status: data.completion_status ?? previous?.completion_status,
-      }))
-      setAcquisitionDetails((previous) => ({
-        ...(previous ?? {}),
-        ...data,
-        event_type: event || 'SESSION_COMPLETED',
-        acquisition_status: data.acquisition_status ?? 'COMPLETED',
-        stream_status: data.stream_status ?? previous?.stream_status ?? 'STOPPED',
-      }))
-    } else if (sessionRelated) {
-      if (localStart) {
-        if (!event) setLastEvent('SESSION_STARTED')
-        setSessionDetails({
-          ...data,
-          event_type: event || 'SESSION_STARTED',
-          session_status: data.session_status ?? 'INITIALIZED',
-          acquisition_status: data.acquisition_status ?? 'NOT_STARTED',
-          start_timestamp: data.start_timestamp ?? data.timestamp,
-        })
-        setAcquisitionDetails({
-          session_id: data.session_id ?? '',
-          event_type: event || 'SESSION_STARTED',
-          acquisition_status: data.acquisition_status ?? 'NOT_STARTED',
-          stream_status: data.stream_status ?? 'NOT_STARTED',
-          start_timestamp: data.start_timestamp ?? data.timestamp,
-        })
-        setFinalValidation(null)
-      } else {
-        if (!event) setLastEvent('SESSION_STARTED')
-        setSessionDetails((previous) => ({
-          ...(previous ?? {}),
-          ...data,
-          event_type: event || 'SESSION_STARTED',
-          session_status: data.session_status ?? previous?.session_status ?? 'INITIALIZED',
-          acquisition_status: data.acquisition_status ?? previous?.acquisition_status ?? 'NOT_STARTED',
-          start_timestamp: data.start_timestamp ?? previous?.start_timestamp ?? data.timestamp,
-        }))
-        setAcquisitionDetails((previous) => previous ?? {
-          session_id: data.session_id ?? '',
-          event_type: event || 'SESSION_STARTED',
-          acquisition_status: data.acquisition_status ?? 'NOT_STARTED',
-          stream_status: data.stream_status ?? 'NOT_STARTED',
-          start_timestamp: data.start_timestamp ?? data.timestamp,
-        })
-      }
-    }
-
+    const sessionEvent = event === 'SESSION_STARTED' || event === 'SESSION_COMPLETED'
+      || event.startsWith('SESSION_')
+    const sessionRelated = sessionEvent
+      || 'session_status' in data || 'start_timestamp' in data
+      || 'end_timestamp' in data || 'completion_status' in data
     const acquisitionEvent = event.startsWith('ACQUISITION_')
-    const acquisitionFields = 'stream_status' in data || 'acquisition_status' in data || 'stream_id' in data
-      || 'frames_received' in data || 'fps' in data || 'quality_status' in data
-      || 'error_type' in data || 'error_message' in data || 'error_status' in data || 'resumed_at' in data
-    if (!sessionRelated && (acquisitionEvent || acquisitionFields)) {
-      let acquisitionType = acquisitionEvent ? event : ''
-      if (!acquisitionType) {
-        if ('error_type' in data || 'error_message' in data) acquisitionType = 'ACQUISITION_ERROR'
-        else if (data.error_status === 'RESOLVED' || 'resumed_at' in data) acquisitionType = 'ACQUISITION_RESUMED'
-        else if (data.acquisition_status === 'STARTED') acquisitionType = 'ACQUISITION_STARTED'
-        else if (data.acquisition_status === 'RESUMED') acquisitionType = 'ACQUISITION_RESUMED'
-        else if (data.acquisition_status === 'ERROR') acquisitionType = 'ACQUISITION_ERROR'
-        else if ('frames_received' in data || 'fps' in data || 'quality_status' in data) acquisitionType = 'ACQUISITION_UPDATED'
-        else if (data.stream_status === 'ACTIVE') acquisitionType = 'ACQUISITION_UPDATED'
+    const acquisitionFields = 'stream_status' in data || 'acquisition_status' in data
+      || 'stream_id' in data || 'started_at' in data || 'frames_received' in data
+      || 'fps' in data || 'quality_status' in data || 'error_type' in data
+      || 'error_message' in data || 'error_status' in data || 'resumed_at' in data
+      || 'last_frame_timestamp' in data
+
+    if (sessionRelated) {
+      if (event === 'SESSION_STARTED') {
+        // Nouvelle session : on repart des seules valeurs renvoyées par Hafsa.
+        setFinalValidation(null)
+        setSessionDetails({ ...data })
+        setAcquisitionDetails(acquisitionFields ? { ...data } : null)
+      } else {
+        setSessionDetails((previous) => ({ ...(previous ?? {}), ...data }))
+        // SESSION_COMPLETED peut aussi porter acquisition_status / stream_status.
+        if (acquisitionFields) {
+          setAcquisitionDetails((previous) => ({ ...(previous ?? {}), ...data }))
+        }
       }
-      if (acquisitionType) {
-        if (!event) setLastEvent(acquisitionType)
-        setAcquisitionDetails((previous) => {
-          const merged: JsonRecord = { ...(previous ?? {}), ...data }
-          if (acquisitionType === 'ACQUISITION_STARTED') {
-            merged.acquisition_status = data.acquisition_status ?? 'STARTED'
-            merged.stream_status = data.stream_status ?? 'ACTIVE'
-            merged.started_at = merged.started_at ?? data.started_at ?? data.timestamp
-          } else if (acquisitionType === 'ACQUISITION_UPDATED') {
-            merged.acquisition_status = data.acquisition_status ?? merged.acquisition_status ?? 'STARTED'
-            merged.stream_status = data.stream_status ?? merged.stream_status
-          } else if (acquisitionType === 'ACQUISITION_ERROR') {
-            merged.acquisition_status = data.acquisition_status ?? 'ERROR'
-            merged.stream_status = data.stream_status ?? 'ERROR'
-            merged.error_timestamp = merged.error_timestamp ?? data.error_timestamp ?? data.timestamp
-          } else if (acquisitionType === 'ACQUISITION_RESUMED') {
-            merged.acquisition_status = data.acquisition_status ?? 'RESUMED'
-            merged.stream_status = data.stream_status ?? 'ACTIVE'
-            merged.resumed_at = merged.resumed_at ?? data.resumed_at ?? data.timestamp
-          }
-          return merged
-        })
-      }
+    } else if (acquisitionEvent || acquisitionFields) {
+      setAcquisitionDetails((previous) => ({ ...(previous ?? {}), ...data }))
     }
 
     const planRelated = event === 'CORRECTION_PLAN_PENDING'
@@ -275,26 +230,21 @@ export function useOrthoBridge() {
     buttonPub.current = makeStringTopic('/ortho/button')
     decisionPub.current = makeStringTopic('/ortho/decision_request')
     acquisitionStartPub.current = makeStringTopic('/ortho/acquisition_start')
+    acquisitionStopPub.current = makeStringTopic('/ortho/acquisition_stop')
     acquisitionFramesPub.current = makeStringTopic('/ortho/acquisition_frames')
 
     const stateTopic = makeStringTopic('/ortho/state')
-    const sessionTopic = makeStringTopic('/ortho/workflow_session')
     const framesTopic = makeStringTopic('/ortho/workflow_frames')
     const workflowResponseTopic = makeStringTopic('/ortho/workflow_response')
     const simulationTopic = makeStringTopic('/ortho/simulation')
 
     stateTopic.subscribe((message) => setState(String(message.data ?? '')))
 
-    sessionTopic.subscribe((message) => {
-      try { applyWorkflowData(JSON.parse(message.data)) } catch { /* ignore malformed messages */ }
-    })
-
     framesTopic.subscribe((message) => {
+      // Compteur local destiné au panneau Workflows ; il ne doit pas alimenter
+      // les champs ACQUISITION STATUS, qui viennent uniquement des workflows.
       const parsed = Number(message.data)
-      if (Number.isFinite(parsed)) {
-        setFrames(parsed)
-        setAcquisitionDetails((previous) => (previous ? { ...previous, frames_received: parsed } : previous))
-      }
+      if (Number.isFinite(parsed)) setFrames(parsed)
     })
 
     workflowResponseTopic.subscribe((message) => {
@@ -385,7 +335,6 @@ export function useOrthoBridge() {
       disposed = true
       if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer)
       stateTopic.unsubscribe()
-      sessionTopic.unsubscribe()
       framesTopic.unsubscribe()
       workflowResponseTopic.unsubscribe()
       simulationTopic.unsubscribe()
@@ -393,17 +342,26 @@ export function useOrthoBridge() {
       buttonPub.current?.unadvertise()
       decisionPub.current?.unadvertise()
       acquisitionStartPub.current?.unadvertise()
+      acquisitionStopPub.current?.unadvertise()
       acquisitionFramesPub.current?.unadvertise()
       startPub.current = null
       buttonPub.current = null
       decisionPub.current = null
       acquisitionStartPub.current = null
+      acquisitionStopPub.current = null
       acquisitionFramesPub.current = null
       ros.close()
     }
   }, [applyWorkflowData])
 
+  const clearWorkflowStatus = useCallback(() => {
+    setSessionDetails(null)
+    setAcquisitionDetails(null)
+    setFinalValidation(null)
+  }, [])
+
   const startSession = useCallback((mode: OrthoMode = 'simulation') => {
+    clearWorkflowStatus()
     const date = new Date()
     const stamp = date.toISOString().slice(0, 10).replace(/-/g, '')
     startPub.current?.publish({
@@ -413,7 +371,21 @@ export function useOrthoBridge() {
         mode,
       }),
     })
-  }, [])
+  }, [clearWorkflowStatus])
+
+  const startRandomFracture = useCallback(() => {
+    clearWorkflowStatus()
+    const date = new Date()
+    const stamp = date.toISOString().slice(0, 10).replace(/-/g, '')
+    startPub.current?.publish({
+      data: JSON.stringify({
+        trial_id: `ORTHO-${stamp}-001`,
+        max_iterations: 5,
+        mode: 'simulation',
+        random_fracture: true,
+      }),
+    })
+  }, [clearWorkflowStatus])
 
   const stopSession = useCallback(() => {
     buttonPub.current?.publish({ data: 'STOP' })
@@ -425,6 +397,10 @@ export function useOrthoBridge() {
 
   const startAcquisition = useCallback(() => {
     acquisitionStartPub.current?.publish({ data: 'ACQUISITION_STARTED' })
+  }, [])
+
+  const stopAcquisition = useCallback(() => {
+    acquisitionStopPub.current?.publish({ data: 'CAMERA_STOPPED' })
   }, [])
 
   const publishAcquisitionFrames = useCallback((stats: AcquisitionStats) => {
@@ -449,9 +425,11 @@ export function useOrthoBridge() {
     simulationExecution,
     simulationPhase,
     startSession,
+    startRandomFracture,
     stopSession,
     sendDecision,
     startAcquisition,
+    stopAcquisition,
     publishAcquisitionFrames,
   }
 }

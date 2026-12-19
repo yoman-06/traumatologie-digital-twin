@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from 'react'
-import { ArrowLeft, ArrowUpRight, CheckCircle2, Circle, ExternalLink, Play, Save, Square, Workflow } from 'lucide-react'
+import { ArrowLeft, ArrowUpRight, CheckCircle2, Circle, Dices, ExternalLink, Play, Save, Square, Workflow } from 'lucide-react'
 import type { OrthoSessionInfo } from '../hooks/useOrthoBridge'
 import type { OrthoMode, SimulationPlan } from '../types/simulation'
+import type { JsonRecord } from '../types/workflow'
+import WorkflowDetailModal from './WorkflowDetailModal'
 
 type WorkflowDefinition = {
   id: string
@@ -30,10 +32,41 @@ function readAllSavedUrls() {
 type Props = {
   session: OrthoSessionInfo
   onStart: () => void
+  onRandomFracture: () => void
   onStop: () => void
   mode: OrthoMode
   running: boolean
   plan: SimulationPlan | null
+}
+
+type RealMeasurementApi = {
+  ok: boolean
+  error?: string
+  measurement?: {
+    source?: string
+    run_dir?: string
+    pair_id?: string
+    calibration_id?: string
+    class_name?: string
+    status?: string
+    result_status?: string
+    action?: string
+    admissible?: boolean
+    plan_ready?: boolean
+    plan_status?: string
+    reason?: string
+    physical_emission_allowed?: boolean
+    plan?: {
+      source_label?: string
+      current_position?: JsonRecord
+      target_position?: JsonRecord
+      proposed_movement?: JsonRecord
+      servo_deltas?: JsonRecord
+      servo_horn_delta_deg?: number[]
+      poses_available?: boolean
+      [key: string]: unknown
+    }
+  }
 }
 
 const fmt = (value: number | undefined | null, digits = 2) => (
@@ -43,14 +76,55 @@ const signed = (value: number | undefined | null, digits = 2) => (
   typeof value === 'number' && Number.isFinite(value) ? `${value > 0 ? '+' : ''}${value.toFixed(digits)}` : '—'
 )
 
-export default function WorkflowPanel({ session, onStart, onStop, mode, running, plan }: Props) {
+export default function WorkflowPanel({ session, onStart, onRandomFracture, onStop, mode, running, plan }: Props) {
   const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | null>(null)
   const [popupBlockedWorkflowId, setPopupBlockedWorkflowId] = useState<string | null>(null)
   const [savedUrls, setSavedUrls] = useState<Record<string, string>>(readAllSavedUrls)
   const [urlInputs, setUrlInputs] = useState<Record<string, string>>(readAllSavedUrls)
   const [feedback, setFeedback] = useState<Record<string, { message: string; error: boolean }>>({})
+  const [realPreview, setRealPreview] = useState<JsonRecord | null>(null)
+  const [realPreviewError, setRealPreviewError] = useState('')
+  const [realPreviewLoading, setRealPreviewLoading] = useState(false)
   const selectedWorkflow = workflows.find(({ id }) => id === selectedWorkflowId)
   const blockedWorkflow = workflows.find(({ id }) => id === popupBlockedWorkflowId)
+
+  const loadRealPreview = async () => {
+    setRealPreviewLoading(true)
+    setRealPreviewError('')
+    try {
+      const response = await fetch('http://localhost:8000/api/real/measurement')
+      const body = await response.json() as RealMeasurementApi
+      if (!body.ok || !body.measurement) throw new Error(body.error || 'Aucune mesure réelle disponible')
+      const measurement = body.measurement
+      const plan = measurement.plan ?? {}
+      setRealPreview({
+        source: measurement.source,
+        source_label: plan.source_label,
+        run: measurement.run_dir,
+        pair_id: measurement.pair_id,
+        calibration_id: measurement.calibration_id,
+        class_name: measurement.class_name,
+        status: measurement.status,
+        result_status: measurement.result_status,
+        action: measurement.action,
+        admissible: measurement.admissible,
+        plan_ready: measurement.plan_ready,
+        plan_status: measurement.plan_status,
+        reason: measurement.reason,
+        physical_emission_allowed: measurement.physical_emission_allowed,
+        poses_available: plan.poses_available,
+        current_position: plan.current_position,
+        target_position: plan.target_position,
+        proposed_movement: plan.proposed_movement,
+        servo_deltas: plan.servo_deltas,
+        servo_horn_delta_deg: plan.servo_horn_delta_deg,
+      })
+    } catch (error) {
+      setRealPreviewError(error instanceof Error ? error.message : 'Lecture de la mesure réelle impossible')
+    } finally {
+      setRealPreviewLoading(false)
+    }
+  }
 
   const openWorkflowPopup = (workflow: WorkflowDefinition) => {
     // Keep window.open synchronous with the user's click so popup blockers can
@@ -91,6 +165,14 @@ export default function WorkflowPanel({ session, onStart, onStop, mode, running,
     <div className="panel-heading"><Workflow size={19} /><h3>Fusion AI Workflows</h3></div>
     <p className="workflow-intro">Open the original Fusion AI editor in a browser popup or configure its webhook URLs. Webhook settings are stored locally; no requests are made.</p>
 
+    <div className="real-preview-row">
+      <button type="button" className="action-button" onClick={loadRealPreview} disabled={realPreviewLoading}>
+        {realPreviewLoading ? 'Lecture de la mesure…' : 'Aperçu mesure réelle'}
+      </button>
+      <span className="real-preview-note">Lecture seule du dernier run · aucune session démarrée</span>
+      {realPreviewError && <span className="real-preview-error" role="alert">{realPreviewError}</span>}
+    </div>
+
     <section className="live-session-card" aria-label="Session ROS en cours">
       <div className="live-session-top">
         <span className={`live-session-dot ${session.connected ? 'is-online' : ''}`} />
@@ -103,13 +185,14 @@ export default function WorkflowPanel({ session, onStart, onStop, mode, running,
         <div><span>Statut</span><strong>{session.status || '—'}</strong></div>
       </div>
       {mode === 'simulation' && plan && <div className="live-session-plan">
-        <span>PLAN M4 · SIMULATION</span>
+        <span>{plan.random_fracture ? `PLAN M4 · FRACTURE ALÉATOIRE · SEED ${plan.fracture_seed ?? '—'}` : 'PLAN M4 · SIMULATION'}</span>
         <strong>Gap {fmt(plan.initial_gap_mm)} → {fmt(plan.final_gap_mm)} mm · Chariot {signed(plan.carriage_x_mm)} mm · Plateforme {signed(plan.platform_target_offset_mm.x_mm)} mm</strong>
       </div>}
       {session.lastEvent && <p className="live-session-event">Dernier événement : <strong>{session.lastEvent}</strong></p>}
       <div className="live-session-actions">
         <button className="action-button action-primary" onClick={onStart} disabled={running}><Play size={13} />{mode === 'demo' ? 'Démarrer la démo' : 'Démarrer la session'}</button>
         <button className="action-button" onClick={onStop} disabled={!running}><Square size={12} />Arrêter</button>
+        {mode === 'simulation' && <button className="action-button" onClick={onRandomFracture} disabled={running} title="Créer une fracture aléatoire et calculer le plan M4"><Dices size={13} />Fracture aléatoire</button>}
       </div>
       {mode === 'simulation' && <p className="live-session-hint">La décision humaine se prend dans le popup du <strong>plan de réalignement</strong>, dans le pied de page.</p>}
     </section>
@@ -163,6 +246,13 @@ export default function WorkflowPanel({ session, onStart, onStop, mode, running,
         </form>
       })}
     </section>}
+
+    {realPreview && <WorkflowDetailModal
+      title="Mesure réelle · aperçu"
+      subtitle="Champs du pont mesure → twin · lecture seule"
+      data={realPreview}
+      onClose={() => setRealPreview(null)}
+    />}
 
     {blockedWorkflow && <div className="automation-popup-fallback" role="alert">
         <p>Your browser blocked the popup for <strong>{blockedWorkflow.id} — {blockedWorkflow.name}</strong>.</p>

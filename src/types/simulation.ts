@@ -12,6 +12,21 @@ export type SimulationPlan = {
   kind: string
   scenario: string
   source: string
+  source_label?: string
+  mode?: string
+  random_fracture?: boolean
+  fracture_seed?: number | null
+  carriage_initial_x_mm?: number
+  carriage_delta_x_mm?: number
+  platform_initial_pose_mm_deg?: Pose6
+  servo_horn_initial_deg?: number[]
+  initial_transforms?: Record<string, number[][]>
+  pair_id?: string | null
+  action?: string
+  reason?: string
+  admissible?: boolean
+  servo_deltas?: Record<string, number>
+  poses_available?: boolean
   class_id: number
   class_name: string
   mount_roll_deg: number

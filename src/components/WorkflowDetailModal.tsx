@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import type { JsonRecord } from '../types/workflow'
+import WorkflowFields from './WorkflowFields'
 
 type Props = {
   title: string
@@ -10,9 +11,10 @@ type Props = {
   onClose: () => void
   actions?: ReactNode
   children?: ReactNode
+  emptyMessage?: string
 }
 
-export default function WorkflowDetailModal({ title, subtitle, data, onClose, actions, children }: Props) {
+export default function WorkflowDetailModal({ title, subtitle, data, onClose, actions, children, emptyMessage }: Props) {
   const titleId = useId()
   const closeRef = useRef<HTMLButtonElement>(null)
 
@@ -46,8 +48,8 @@ export default function WorkflowDetailModal({ title, subtitle, data, onClose, ac
         {actions ? <div className="workflow-modal-actions">{actions}</div> : null}
         <div className="workflow-modal-body">
           {hasData
-            ? <pre className="workflow-json">{JSON.stringify(data, null, 2)}</pre>
-            : <p className="workflow-empty">Aucune donnée reçue pour le moment.</p>}
+            ? <WorkflowFields data={data} />
+            : <p className="workflow-empty">{emptyMessage ?? 'Aucune donnée reçue pour le moment.'}</p>}
           {children}
         </div>
       </section>

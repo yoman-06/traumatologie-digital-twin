@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import BottomControlPanel, { type PanelSection } from '../components/BottomControlPanel'
 import ThreeViewport, { type ThreeViewportHandle } from '../components/ThreeViewport'
 import TopNavigation, { type TopSection } from '../components/TopNavigation'
@@ -23,7 +23,6 @@ export default function HomePage() {
   const planFromGateway = useSimulationPlan()
   const plan = bridge.simulationPlan ?? planFromGateway
   const viewportRef = useRef<ThreeViewportHandle>(null)
-  const demoOpened = useRef(false)
   const reportModelReady = useCallback((ready: boolean) => setModelReady(ready), [])
   const navigate = (section: TopSection) => { setTopSection(section); setPanelSection(topToPanel[section]); setPanelOpen(true) }
   const selectPanel = (section: PanelSection) => {
@@ -35,26 +34,22 @@ export default function HomePage() {
     setTopSection(matchingTop[section] ?? 'Accueil')
   }
 
-  // Le mode démo ouvre la caméra et la segmentation dès que la salle est prête.
-  useEffect(() => {
-    if (!modelReady) {
-      demoOpened.current = false
-      return
-    }
-    if (mode !== 'demo' || demoOpened.current) return
-    demoOpened.current = true
-    viewportRef.current?.focusScreen()
-  }, [mode, modelReady])
-
   const changeMode = (next: OrthoMode) => {
     if (running || next === mode) return
     setMode(next)
   }
   const startSession = () => {
     if (running) return
-    if (mode === 'demo') viewportRef.current?.focusScreen()
     bridge.startSession(mode)
     setRunning(true)
+  }
+  const startRandomFracture = () => {
+    if (running) return
+    bridge.startRandomFracture()
+    setRunning(true)
+    // La fracture aléatoire est une démonstration visuelle : on bascule sur la
+    // maquette pour que l'état fracturé soit immédiatement visible.
+    viewportRef.current?.focusScreen()
   }
   const stopSession = () => { bridge.stopSession(); setRunning(false) }
   const reset = () => {
@@ -71,6 +66,7 @@ export default function HomePage() {
         execution={bridge.simulationExecution}
         onReadyChange={reportModelReady}
         onCameraStart={bridge.startAcquisition}
+        onCameraStop={bridge.stopAcquisition}
         onCameraStats={bridge.publishAcquisitionFrames}
       />
       <div className="scene-vignette" aria-hidden="true" />
@@ -87,6 +83,7 @@ export default function HomePage() {
         plan={plan}
         running={running}
         onStart={startSession}
+        onRandomFracture={startRandomFracture}
         onStop={stopSession}
         onReset={reset}
         onCameraReset={() => viewportRef.current?.reset()}

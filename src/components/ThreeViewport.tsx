@@ -108,11 +108,12 @@ type Props = {
   execution: SimulationExecution | null
   onReadyChange: (ready: boolean) => void
   onCameraStart?: () => void
+  onCameraStop?: () => void
   onCameraStats?: (stats: CameraStats) => void
 }
 
 const ThreeViewport = forwardRef<ThreeViewportHandle, Props>(function ThreeViewport(
-  { mode, plan, execution, onReadyChange, onCameraStart, onCameraStats }, ref,
+  { mode, plan, execution, onReadyChange, onCameraStart, onCameraStop, onCameraStats }, ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null)
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null)
@@ -124,6 +125,8 @@ const ThreeViewport = forwardRef<ThreeViewportHandle, Props>(function ThreeViewp
 
   const cameraStartRef = useRef(onCameraStart)
   cameraStartRef.current = onCameraStart
+  const cameraStopRef = useRef(onCameraStop)
+  cameraStopRef.current = onCameraStop
   const cameraStatsRef = useRef(onCameraStats)
   cameraStatsRef.current = onCameraStats
   const stopCameraRef = useRef<(() => void) | null>(null)
@@ -134,6 +137,25 @@ const ThreeViewport = forwardRef<ThreeViewportHandle, Props>(function ThreeViewp
   const simFrameRef = useRef<number | null>(null)
   const simTokenRef = useRef(0)
   const startedExecutionRef = useRef<string | null>(null)
+  // État initial du plan courant (home ou fracture aléatoire) pour pouvoir
+  // réinitialiser la maquette sans perdre la fracture affichée.
+  const simInitialTransformsRef = useRef<Record<string, number[][]> | null>(null)
+
+  const applySimulationTransforms = useCallback((transforms?: Record<string, number[][]> | null) => {
+    if (!transforms) return
+    for (const [name, rows] of Object.entries(transforms)) {
+      const object = simNodesRef.current[name]
+      const matrix = matrixFromRows(rows)
+      if (!object || !matrix) continue
+      const position = new THREE.Vector3()
+      const quaternion = new THREE.Quaternion()
+      const scale = new THREE.Vector3()
+      matrix.decompose(position, quaternion, scale)
+      object.position.copy(position)
+      object.quaternion.copy(quaternion)
+      object.scale.copy(scale)
+    }
+  }, [])
 
   const resetSimulation = useCallback(() => {
     simTokenRef.current += 1
@@ -148,7 +170,9 @@ const ThreeViewport = forwardRef<ThreeViewportHandle, Props>(function ThreeViewp
       object.quaternion.copy(base.quaternion)
       object.scale.copy(base.scale)
     }
-  }, [])
+    // Une fracture aléatoire en attente reste visible après un reset.
+    applySimulationTransforms(simInitialTransformsRef.current)
+  }, [applySimulationTransforms])
 
   useImperativeHandle(ref, () => ({
     setNavigationMode: (navigationMode) => { const controls = controlsRef.current; if (controls) controls.mouseButtons.LEFT = navigationMode === 'rotate' ? THREE.MOUSE.ROTATE : THREE.MOUSE.PAN },
@@ -314,6 +338,7 @@ const ThreeViewport = forwardRef<ThreeViewportHandle, Props>(function ThreeViewp
       if (screenPlane) screenPlane.visible = false
       if (imagePlane) imagePlane.visible = true
       fetch(`${cameraServer}/stop`).catch(() => {})
+      cameraStopRef.current?.()
     }
 
     function focusScreen() {
@@ -565,12 +590,14 @@ const ThreeViewport = forwardRef<ThreeViewportHandle, Props>(function ThreeViewp
     }
   }, [mode, onReadyChange])
 
-  // Un nouveau plan (début de session) remet la maquette en position home.
+  // Un nouveau plan (début de session) remet la maquette dans son état
+  // initial : home pour le scénario historique, fracture aléatoire sinon.
   useEffect(() => {
     if (mode !== 'simulation') return
     startedExecutionRef.current = null
+    simInitialTransformsRef.current = plan?.initial_transforms ?? null
     resetSimulation()
-  }, [mode, plan, resetSimulation])
+  }, [mode, plan, status, resetSimulation])
 
   // Rejoue la trajectoire M4 dès que la validation humaine est reçue.
   useEffect(() => {
